@@ -1,6 +1,7 @@
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
+from struct import unpack
 
 
 def parse_string(field, val):
@@ -56,6 +57,44 @@ def parse_memo(field, val):
         return None
 
     return int(val)
+
+
+def parse_integer(value: bytes) -> int:
+    return int.from_bytes(value, "little", signed=True)
+
+
+def parse_double(value: bytes) -> float:
+    return unpack("<d", value)[0]
+
+
+def parse_currency(value: bytes) -> Decimal:
+    # Use the stored scale without rounding through float or the decimal context.
+    return Decimal(f"{parse_integer(value)}e-4")
+
+
+def parse_datetime(value: bytes) -> datetime | None:
+    julian_day, milliseconds = unpack("<II", value)
+
+    if not julian_day:
+        return None
+
+    # Python's ordinal 1 is Julian day 1721426.
+    return datetime.fromordinal(julian_day - 1_721_425) + timedelta(milliseconds=milliseconds)
+
+
+def parse_memo_pointer(value: bytes) -> int | None:
+    return int.from_bytes(value, "little") or None
+
+
+FOXPRO_CAST_MAP = {
+    b"I": parse_integer,
+    b"B": parse_double,
+    b"Y": parse_currency,
+    b"T": parse_datetime,
+    b"M": parse_memo_pointer,
+    b"G": parse_memo_pointer,
+    b"P": parse_memo_pointer,
+}
 
 
 CAST_MAP = {

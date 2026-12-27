@@ -1,5 +1,8 @@
 # dbf_light changelog
 
+### Unreleased
+* ++ Added support for fixed-width Visual FoxPro tables (0x30 and 0x31, #2).
+
 ### v1.0.1 [2026-11-14]
 * ** Fixed stream desynchronization when reading DBF files with deleted rows (close #1).
 

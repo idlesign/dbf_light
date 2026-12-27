@@ -2,7 +2,7 @@
 import struct
 
 from ._base import Definition
-from .cast import CAST_MAP
+from .cast import CAST_MAP, FOXPRO_CAST_MAP
 from .utils import bytes_to_int
 
 CODE_PAGES = {
@@ -16,6 +16,9 @@ CODE_PAGES = {
 
 
 class Field(Definition):
+
+    is_system = False
+    is_nullable = False
 
     _definition = (
         ('name', '11s'),
@@ -61,6 +64,7 @@ class Field(Definition):
 class Prolog(Definition):
 
     cls_field = Field
+    backlink_size = 0
 
     _definition = (
         ('y', 'c'),
@@ -85,8 +89,9 @@ class Prolog(Definition):
 
         self.records_count = data['records']
 
-        # +2 -> 1 byte for signature + 1 step
-        count = (data['len_head'] - (self._struct_size+2)) / self.cls_field._struct_size
+        # Exclude the signature, terminator and any database backlink.
+        descriptor_size = data["len_head"] - self._struct_size - 2 - self.backlink_size
+        count = descriptor_size / self.cls_field._struct_size
 
         assert count.is_integer(), 'Unexpected records count. It seems that file format is misinterpreted.'
 
@@ -100,27 +105,38 @@ class Prolog(Definition):
 class FieldFoxpro(Field):
 
     _definition = (
-        ('name', '32s'),
-        ('type', 'c'),
-        ('len', 'c'),
-        ('decimal_count', 'B'),
-        ('reserved1', '2s'),
-        ('mdx', '?'),
-        ('reserved2', '2s'),
-        ('autoinc', 'I'),
-        ('reserved2', '4s'),
+        *Field._definition[:5],
+        ("flags", "B"),
+        ("autoinc_next", "i"),
+        ("autoinc_step", "B"),
+        ("reserved2", "8s"),
     )
+
+    def __init__(self, data: dict) -> None:
+        super().__init__(data)
+        flags = data["flags"]
+        self.is_system = bool(flags & 0x01)
+        self.is_nullable = bool(flags & 0x02)
+        self.is_binary = bool(flags & 0x04)
+
+    def cast(self, value: bytes) -> object:
+        """Decode binary Visual FoxPro values and preserve binary character data."""
+
+        if self.type == b"C" and self.is_binary:
+            return value
+
+        if parser := FOXPRO_CAST_MAP.get(self.type):
+            return parser(value)
+
+        return super().cast(value)
 
 
 class PrologFoxpro(Prolog):
 
     cls_field = FieldFoxpro
-
-    _definition = (
-        *Prolog._definition,
-        ('language_driver', '32s'),
-        ('reserved4', '4s'),
-    )
+    # Visual FoxPro reserves space for a database path after the terminator.
+    # https://www.vfphelp.com/help/html/465e7a94-51b7-4e0c-98f9-432864fe5bcc.htm
+    backlink_size = 263
 
 
 Prolog.init_cache()
@@ -164,8 +180,7 @@ def get_format_description(fileobj):
     """
     signature = struct.unpack('<B', fileobj.read(1))[0]
 
-    if signature in {48, 49}:  # pragma: nocover
-        # todo return PrologFoxpro when it's debugged (records count error exists).
-        raise NotImplementedError('FoxPro dbf support is not implemented.')
+    if signature in {0x30, 0x31}:
+        return PrologFoxpro, signature
 
     return Prolog, signature
