@@ -1,8 +1,10 @@
 
 import struct
+from typing import BinaryIO
 
 from ._base import Definition
-from .cast import CAST_MAP
+from .cast import CAST_MAP, FOXPRO_CAST_MAP
+from .exceptions import DbfException
 from .utils import bytes_to_int
 
 CODE_PAGES = {
@@ -16,6 +18,10 @@ CODE_PAGES = {
 
 
 class Field(Definition):
+
+    cast_map = CAST_MAP
+    is_system = False
+    is_nullable = False
 
     _definition = (
         ('name', '11s'),
@@ -54,13 +60,23 @@ class Field(Definition):
     def set_name(self, name):
         self.name = self.data['name'] = name
 
-    def cast(self, value):
-        return CAST_MAP.get(self.data['type'], lambda field, val: val)(self, value)
+    def cast(self, value: bytes) -> object:
+        """Decode a field, leaving unsupported types as raw bytes."""
+        parser = self.cast_map.get(self.type)
+
+        if parser is None:
+            return value
+
+        return parser(self, value)
+
+
+Layout = tuple[list[tuple[Field, slice, int]], slice]
 
 
 class Prolog(Definition):
 
     cls_field = Field
+    backlink_size = 0
 
     _definition = (
         ('y', 'c'),
@@ -85,12 +101,27 @@ class Prolog(Definition):
 
         self.records_count = data['records']
 
-        # +2 -> 1 byte for signature + 1 step
-        count = (data['len_head'] - (self._struct_size+2)) / self.cls_field._struct_size
+        # Exclude the signature, terminator and any database backlink.
+        descriptor_size = data["len_head"] - self._struct_size - 2 - self.backlink_size
+        count, remainder = divmod(descriptor_size, self.cls_field._struct_size)
 
-        assert count.is_integer(), 'Unexpected records count. It seems that file format is misinterpreted.'
+        if count < 0 or remainder:
+            raise DbfException("Invalid DBF field descriptor area.")
 
-        self.fields_count = int(count)
+        self.fields_count = count
+
+    def read_header_end(self, fileobj: BinaryIO, signature: int) -> None:
+        """Consume the terminator following the field descriptors."""
+
+        if fileobj.read(1) != b"\r":
+            raise DbfException(
+                "Header termination byte not found. "
+                f"Seems to be an unsupported format. Signature: {signature}"
+            )
+
+    def build_layout(self, descriptors: list[tuple[Field, slice]]) -> Layout:
+        """Pair each field and record slice with a null mask. dBASE has no bitmap."""
+        return [(field, span, 0) for field, span in descriptors], slice(0, 0)
 
     @property
     def encoding(self):
@@ -99,28 +130,98 @@ class Prolog(Definition):
 
 class FieldFoxpro(Field):
 
+    cast_map = {**CAST_MAP, **FOXPRO_CAST_MAP}
+    _widths = {b"I": 4, b"M": 4, b"G": 4, b"P": 4, b"B": 8, b"Y": 8, b"T": 8}
+
     _definition = (
-        ('name', '32s'),
-        ('type', 'c'),
-        ('len', 'c'),
-        ('decimal_count', 'B'),
-        ('reserved1', '2s'),
-        ('mdx', '?'),
-        ('reserved2', '2s'),
-        ('autoinc', 'I'),
-        ('reserved2', '4s'),
+        ("name", "11s"),
+        ("type", "c"),
+        ("offset", "I"),
+        ("len", "c"),
+        ("decimal_count", "B"),
+        ("flags", "B"),
+        ("autoinc_next", "i"),
+        ("autoinc_step", "B"),
+        ("reserved", "8s"),
     )
+
+    def __init__(self, data: dict) -> None:
+        super().__init__(data)
+        width = self._widths.get(self.type)
+
+        if width is not None and self.len != width:
+            raise DbfException(
+                f"Invalid Visual FoxPro field width for {self.name}: expected {width}, got {self.len}."
+            )
+
+        flags = data["flags"]
+        self.is_system = bool(flags & 0x01)
+        self.is_nullable = bool(flags & 0x02)
+        self.is_binary = bool(flags & 0x04)
+
+    def cast(self, value: bytes) -> object:
+        """Preserve the bytes of binary character fields."""
+
+        if self.type == b"C" and self.is_binary:
+            return value
+
+        return super().cast(value)
 
 
 class PrologFoxpro(Prolog):
 
     cls_field = FieldFoxpro
+    # Visual FoxPro reserves space for a database path after the terminator.
+    # https://www.vfphelp.com/help/html/465e7a94-51b7-4e0c-98f9-432864fe5bcc.htm
+    backlink_size = 263
 
     _definition = (
-        *Prolog._definition,
-        ('language_driver', '32s'),
-        ('reserved4', '4s'),
+        ("y", "c"),
+        ("m", "c"),
+        ("d", "c"),
+        ("records", "I"),
+        ("len_head", "H"),
+        ("len_rec", "H"),
+        ("reserved1", "16s"),
+        ("table_flags", "B"),
+        ("code_page", "B"),
+        ("reserved2", "2s"),
     )
+
+    def read_header_end(self, fileobj: BinaryIO, signature: int) -> None:
+        """Consume the terminator and the database backlink."""
+        super().read_header_end(fileobj, signature)
+
+        if len(fileobj.read(self.backlink_size)) != self.backlink_size:
+            raise DbfException("Incomplete Visual FoxPro backlink.")
+
+    def build_layout(self, descriptors: list[tuple[Field, slice]]) -> Layout:
+        """Hide system columns and assign bits to nullable fields in descriptor order."""
+        layout: list[tuple[Field, slice, int]] = []
+        null_flags = slice(0, 0)
+        nullable_count = 0
+
+        for field, span in descriptors:
+
+            if field.is_system:
+
+                if field.type == b"0":
+                    null_flags = span
+
+                continue
+
+            mask = 0
+
+            if field.is_nullable:
+                mask = 1 << nullable_count
+                nullable_count += 1
+
+            layout.append((field, span, mask))
+
+        if nullable_count > 8 * (null_flags.stop - null_flags.start):
+            raise DbfException("Missing or incomplete Visual FoxPro null flags.")
+
+        return layout, null_flags
 
 
 Prolog.init_cache()
@@ -164,8 +265,7 @@ def get_format_description(fileobj):
     """
     signature = struct.unpack('<B', fileobj.read(1))[0]
 
-    if signature in {48, 49}:  # pragma: nocover
-        # todo return PrologFoxpro when it's debugged (records count error exists).
-        raise NotImplementedError('FoxPro dbf support is not implemented.')
+    if signature in {0x30, 0x31}:
+        return PrologFoxpro, signature
 
     return Prolog, signature

@@ -1,13 +1,13 @@
 
-import struct
 from pathlib import Path
 from collections import namedtuple
+from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
 from zipfile import ZipFile
 
 from .utils import string_types, pick_name
-from .definitions import get_format_description
+from .definitions import Field, get_format_description
 from .exceptions import DbfException
 
 
@@ -104,7 +104,7 @@ class Dbf:
             with zip_.open(dbname) as f:
                 yield cls(f, encoding=encoding, fieldnames_lower=fieldnames_lower)
 
-    def iter_rows(self):
+    def iter_rows(self) -> Iterator[tuple]:
         """Generator reading .dbf row one by one.
 
         Yields named tuple Row object.
@@ -113,34 +113,48 @@ class Dbf:
         """
         fileobj = self._fileobj
         cls_row = self.cls_row
-        fields = self.fields
+        record_len = self.prolog.data["len_rec"]
 
         for _ in range(self.prolog.records_count):
-            data = fileobj.read(1)
+            # Null flags can follow the values they describe. Buffer just one record.
+            record = fileobj.read(record_len)
 
-            marker = struct.unpack('<1s', data)[0]
-            is_deleted = marker == b'*'
+            if len(record) != record_len:
+                raise DbfException("Incomplete DBF record.")
 
-            if is_deleted:
-                # Skip the record bytes to keep the stream in sync.
-                fileobj.read(sum(field.len for field in fields))
+            if record[:1] == b"*":
                 continue
 
-            row_values = []
-            for field in fields:
-                val = field.cast(fileobj.read(field.len))
-                row_values.append(val)
+            flags = int.from_bytes(record[self._null_flags], "little")
+            values = [
+                None if flags & mask else field.cast(record[span])
+                for field, span, mask in self._layout
+            ]
 
-            yield cls_row(*row_values)
+            yield cls_row(*values)
 
-    def _read_fields(self):
+    def _read_fields(self) -> tuple[list[Field], type[tuple]]:
         fh = self._fileobj
         field_from_file = partial(self.cls_field.from_file, name_lower=self._lower, encoding=self._encoding)
 
+        descriptors = []
+        offset = 1  # The deletion marker precedes the first field.
+
+        for _ in range(self.prolog.fields_count):
+            field = field_from_file(fh)
+            descriptors.append((field, slice(offset, offset + field.len)))
+            offset += field.len
+
+        self.prolog.read_header_end(fh, self.signature)
+
+        if offset > self.prolog.data["len_rec"]:
+            raise DbfException("DBF fields exceed the record length.")
+
+        self._layout, self._null_flags = self.prolog.build_layout(descriptors)
         fields = []
         field_names = []
-        for _ in range(self.prolog.fields_count):
-            field = field_from_file(fh)  # type: Field
+
+        for field, _, _ in self._layout:
             name = field.name
 
             if name in field_names:
@@ -150,13 +164,6 @@ class Dbf:
 
             fields.append(field)
             field_names.append(name)
-
-        terminator = struct.unpack('<c', fh.read(1))[0]
-
-        if terminator != b'\r':
-            raise DbfException(
-                'Header termination byte not found. '
-                f'Seems to be an unsupported format. Signature: {self.signature}')
 
         cls_row = namedtuple('Row', field_names)
 
