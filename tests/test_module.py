@@ -136,6 +136,70 @@ def test_foxpro_null_flags(dir_fixtures: Path) -> None:
     assert second.unitprice == Decimal("19.0000")
 
 
+@pytest.mark.parametrize(
+    ("signature", "header_len"),
+    [
+        pytest.param(0x03, 1, id="dbase-negative-count"),
+        pytest.param(0x03, 34, id="dbase-misaligned"),
+        pytest.param(0x30, 264, id="foxpro-negative-count"),
+        pytest.param(0x31, 297, id="foxpro-misaligned"),
+    ],
+)
+def test_invalid_descriptor_area(signature: int, header_len: int) -> None:
+    header = pack("<B3xIHH20x", signature, 0, header_len, 1)
+
+    with pytest.raises(DbfException, match="Invalid DBF field descriptor area"):
+        Dbf(BytesIO(header))
+
+
+def test_foxpro_memo_only_table() -> None:
+    header = pack("<B3xIHH16xB3x", 0x30, 0, 328, 5, 0x02)
+    descriptor = pack("<11scIB15x", b"notes", b"M", 1, 4)
+
+    dbf = Dbf(BytesIO(header + descriptor + b"\r" + bytes(263)))
+
+    assert dbf.prolog.data["table_flags"] == 0x02
+    assert "mdx_exists" not in dbf.prolog.data
+    assert dbf.fields[0].data["offset"] == 1
+
+
+@pytest.mark.parametrize(
+    ("field_type", "width"),
+    [
+        pytest.param(b"I", 3, id="integer"),
+        pytest.param(b"M", 5, id="memo"),
+        pytest.param(b"G", 3, id="general"),
+        pytest.param(b"P", 5, id="picture"),
+        pytest.param(b"B", 7, id="double"),
+        pytest.param(b"Y", 9, id="currency"),
+        pytest.param(b"T", 7, id="datetime"),
+    ],
+)
+def test_foxpro_invalid_width_in_empty_table(field_type: bytes, width: int) -> None:
+    header = pack("<B3xIHH20x", 0x30, 0, 328, 1 + width)
+    descriptor = pack("<11scIB15x", b"value", field_type, 1, width)
+
+    with pytest.raises(DbfException, match="Invalid Visual FoxPro field width"):
+        Dbf(BytesIO(header + descriptor + b"\r" + bytes(263)))
+
+
+def test_foxpro_multibyte_null_flags() -> None:
+    descriptors = b"".join(
+        pack("<11scIBxB13x", f"col{index}".encode(), b"C", index, 1, 0x02)
+        for index in range(1, 10)
+    )
+    descriptors += pack("<11scIBxB13x", b"_NullFlags", b"0", 10, 2, 0x05)
+    record = b" 123456789\x00\x01"
+    header = pack("<B3xIHH20x", 0x30, 1, 296 + len(descriptors), len(record))
+    data = header + descriptors + b"\r" + bytes(263) + record
+
+    row = next(iter(Dbf(BytesIO(data))))
+
+    assert row.col8 == "8"
+    assert row.col9 is None
+    assert len(row) == 9
+
+
 def test_foxpro_binary_fields() -> None:
     # A free table with one row. Binary character data must bypass text decoding.
     columns = [

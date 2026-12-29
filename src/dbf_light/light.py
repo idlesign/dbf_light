@@ -1,5 +1,4 @@
 
-import struct
 from pathlib import Path
 from collections import namedtuple
 from collections.abc import Iterator
@@ -138,32 +137,24 @@ class Dbf:
         fh = self._fileobj
         field_from_file = partial(self.cls_field.from_file, name_lower=self._lower, encoding=self._encoding)
 
-        fields = []
-        field_names = []
-        self._layout = []
-        self._null_flags = slice(0, 0)
+        descriptors = []
         offset = 1  # The deletion marker precedes the first field.
-        nullable_count = 0
 
         for _ in range(self.prolog.fields_count):
             field = field_from_file(fh)
-            span = slice(offset, offset + field.len)
+            descriptors.append((field, slice(offset, offset + field.len)))
             offset += field.len
 
-            if field.is_system:
+        self.prolog.read_header_end(fh, self.signature)
 
-                if field.type == b"0":
-                    self._null_flags = span
+        if offset > self.prolog.data["len_rec"]:
+            raise DbfException("DBF fields exceed the record length.")
 
-                continue
+        self._layout, self._null_flags = self.prolog.build_layout(descriptors)
+        fields = []
+        field_names = []
 
-            mask = 0
-
-            if field.is_nullable:
-                mask = 1 << nullable_count
-                nullable_count += 1
-
-            self._layout.append((field, span, mask))
+        for field, _, _ in self._layout:
             name = field.name
 
             if name in field_names:
@@ -173,24 +164,6 @@ class Dbf:
 
             fields.append(field)
             field_names.append(name)
-
-        terminator = struct.unpack('<c', fh.read(1))[0]
-
-        if terminator != b'\r':
-            raise DbfException(
-                'Header termination byte not found. '
-                f'Seems to be an unsupported format. Signature: {self.signature}')
-
-        backlink_size = self.prolog.backlink_size
-
-        if len(fh.read(backlink_size)) != backlink_size:
-            raise DbfException("Incomplete Visual FoxPro backlink.")
-
-        if offset > self.prolog.data["len_rec"]:
-            raise DbfException("DBF fields exceed the record length.")
-
-        if nullable_count > 8 * (self._null_flags.stop - self._null_flags.start):
-            raise DbfException("Missing or incomplete Visual FoxPro null flags.")
 
         cls_row = namedtuple('Row', field_names)
 
