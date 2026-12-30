@@ -1,6 +1,6 @@
 # dbf_light changelog
 
-### Unreleased
+### v1.1.0 [2026-12-30]
 * ++ Added support for fixed-width Visual FoxPro tables (0x30 and 0x31, #2).
 
 ### v1.0.1 [2026-11-14]
