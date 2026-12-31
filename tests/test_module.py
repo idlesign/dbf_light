@@ -266,3 +266,21 @@ def test_deleted_rows(dir_fixtures: Path, tmp_path: Path, filename: str) -> None
 
     # The second record is skipped, and the following records stay in sync.
     assert rows_actual == rows_expected[:1] + rows_expected[2:]
+
+
+def test_field_name_ends_at_first_nul() -> None:
+    header = pack("<B3xIHH20x", 0x03, 0, 65, 2)
+    descriptor = pack("<11scIB15x", "café".encode() + b"\0\xff", b"C", 1, 1)
+
+    dbf = Dbf(BytesIO(header + descriptor + b"\r\x1a"))
+
+    assert dbf.fields[0].name == "café"
+
+
+def test_repeated_field_names_preserve_all_values() -> None:
+    header = pack("<B3xIHH20x", 0x03, 1, 129, 4)
+    descriptors = b"".join(pack("<11scIB15x", b"col", b"C", offset, 1) for offset in range(1, 4))
+
+    dbf = Dbf(BytesIO(header + descriptors + b"\r abc\x1a"))
+
+    assert next(iter(dbf))._asdict() == {"col": "a", "col_": "b", "col__": "c"}
