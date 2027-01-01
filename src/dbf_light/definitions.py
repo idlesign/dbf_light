@@ -48,7 +48,7 @@ class Field(Definition):
         super().__init__(data)
         data = self.data
 
-        data['name'] = data['name'].decode().rstrip('\0')
+        data['name'] = data['name'].split(b'\0', 1)[0].decode()
 
         self.name = data['name']
         self.len = bytes_to_int(data['len'])

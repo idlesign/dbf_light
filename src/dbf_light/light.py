@@ -55,7 +55,7 @@ class Dbf:
             with Dbf.open('some.dbf') as dbf:
                 ...
 
-        :param str|unicode|file dbfile: .dbf filepath or a file-like object.
+        :param str|Path dbfile: Path to a .dbf file. Use Dbf(fileobj) for a file-like object.
 
         :param str|unicode encoding: Encoding used by DB.
             This will be used if there's no encoding information in the DB itself.
@@ -157,7 +157,7 @@ class Dbf:
         for field, _, _ in self._layout:
             name = field.name
 
-            if name in field_names:
+            while name in field_names:
                 # Handle duplicates.
                 name = name + '_'
                 field.set_name(name)
@@ -174,7 +174,8 @@ class Dbf:
 def open_db(db, zipped=None, encoding=None, fieldnames_lower=True, case_sensitive=True):
     """Context manager. Allows reading DBF file (maybe even from zip).
 
-    :param str|unicode|file db: .dbf file name or a file-like object.
+    :param str|Path db: Path to a .dbf file, or its name inside the archive if zipped is provided.
+        Use Dbf(fileobj) for a file-like object.
 
     :param str|unicode zipped: .zip file path or a file-like object.
 
