@@ -1,6 +1,6 @@
 # dbf_light changelog
 
-### Unreleased
+### v1.1.1 [2027-01-01]
 * ** Handle NUL-terminated and repeated DBF field name (fixes #4).
 
 ### v1.1.0 [2026-12-30]
