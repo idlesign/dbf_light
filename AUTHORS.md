@@ -6,4 +6,5 @@ Created by Igor `idle sign` Starikov.
 
 * xbbt <https://github.com/xbbt>
 * daoyyy7777 <https://github.com/daoyyy7777>
+* xzsxhcs <https://github.com/xzsxhcs>
 
